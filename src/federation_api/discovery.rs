@@ -375,16 +375,14 @@ pub mod get_remote_server_keys_batch {
 					return Err(crate::codec::DeError::expected(stringify!(QueryCriteria)));
 				}
 				let input = crate::endpoint::Input::body_only(value);
+				// Read either name. Rejecting conflicting values here would
+				// surface as M_BAD_JSON before the notary route can return the
+				// required M_INVALID_PARAM, so the route owns that check.
 				let stable: Option<bool> = input.body("include_historical")?;
 				let unstable: Option<bool> = input.body(UNSTABLE_INCLUDE_HISTORICAL)?;
-				if stable.zip(unstable).is_some_and(|(a, b)| a != b) {
-					return Err(crate::codec::DeError(
-						"conflicting include_historical values".into(),
-					));
-				}
 				Ok(Self {
 					minimum_valid_until_ts: input.body(stringify!(minimum_valid_until_ts))?,
-					include_historical: unstable.or(stable),
+					include_historical: stable.or(unstable),
 				})
 			}
 		}
@@ -474,9 +472,12 @@ mod tests {
 				.unwrap(),
 			Some(true)
 		);
-		assert!(
+		// A conflict is rejected by the notary route with M_INVALID_PARAM, not
+		// by the codec: rejecting here would surface as M_BAD_JSON instead.
+		assert_eq!(
 			read(r#"{"include_historical":true,"tk.nutra.msc4499.include_historical":false}"#)
-				.is_err()
+				.unwrap(),
+			Some(true)
 		);
 	}
 
