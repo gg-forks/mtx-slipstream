@@ -345,18 +345,27 @@ pub mod get_remote_server_keys_batch {
 			MilliSecondsSinceUnixEpoch, OwnedServerName, OwnedServerSigningKeyId, sswire::Raw,
 		};
 
+		/// MSC4499 `include_historical`, under its name while unstable.
+		const UNSTABLE_INCLUDE_HISTORICAL: &str = "tk.nutra.msc4499.include_historical";
+
 		/// Constraints on the keys a notary returns for one server.
 		#[derive(Clone, Debug, Default)]
 		pub struct QueryCriteria {
 			pub minimum_valid_until_ts: Option<MilliSecondsSinceUnixEpoch>,
+			/// Ask the notary to include retained historical signed payloads.
+			/// Sent under the unstable name; read under either name.
+			pub include_historical: Option<bool>,
 		}
 
 		impl crate::codec::Serialize for QueryCriteria {
 			fn to_json(&self) -> crate::json::Value {
-				crate::endpoint::body_object(&mut [(
-					stringify!(minimum_valid_until_ts),
-					crate::endpoint::enc(&self.minimum_valid_until_ts),
-				)])
+				crate::endpoint::body_object(&mut [
+					(
+						stringify!(minimum_valid_until_ts),
+						crate::endpoint::enc(&self.minimum_valid_until_ts),
+					),
+					(UNSTABLE_INCLUDE_HISTORICAL, crate::endpoint::enc(&self.include_historical)),
+				])
 			}
 		}
 		impl crate::codec::Deserialize for QueryCriteria {
@@ -366,8 +375,16 @@ pub mod get_remote_server_keys_batch {
 					return Err(crate::codec::DeError::expected(stringify!(QueryCriteria)));
 				}
 				let input = crate::endpoint::Input::body_only(value);
+				let stable: Option<bool> = input.body("include_historical")?;
+				let unstable: Option<bool> = input.body(UNSTABLE_INCLUDE_HISTORICAL)?;
+				if stable.zip(unstable).is_some_and(|(a, b)| a != b) {
+					return Err(crate::codec::DeError(
+						"conflicting include_historical values".into(),
+					));
+				}
 				Ok(Self {
 					minimum_valid_until_ts: input.body(stringify!(minimum_valid_until_ts))?,
+					include_historical: unstable.or(stable),
 				})
 			}
 		}
@@ -432,6 +449,35 @@ mod tests {
 		// Identical values: deduplicating would lose nothing and a signature would
 		// still verify, so only the parse can reject it.
 		assert!(decode(deep_duplicate).is_err());
+	}
+
+	#[test]
+	fn include_historical_is_sent_unstable_and_read_under_either_name() {
+		use get_remote_server_keys_batch::v2::QueryCriteria;
+
+		let criteria = QueryCriteria {
+			include_historical: Some(true),
+			..QueryCriteria::default()
+		};
+		assert_eq!(to_string(&criteria), r#"{"tk.nutra.msc4499.include_historical":true}"#);
+		assert_eq!(to_string(&QueryCriteria::default()), "{}");
+
+		let read = |body: &str| from_str::<QueryCriteria>(body).map(|c| c.include_historical);
+		assert_eq!(read("{}").unwrap(), None);
+		assert_eq!(read(r#"{"include_historical":true}"#).unwrap(), Some(true));
+		assert_eq!(
+			read(r#"{"tk.nutra.msc4499.include_historical":false}"#).unwrap(),
+			Some(false)
+		);
+		assert_eq!(
+			read(r#"{"include_historical":true,"tk.nutra.msc4499.include_historical":true}"#)
+				.unwrap(),
+			Some(true)
+		);
+		assert!(
+			read(r#"{"include_historical":true,"tk.nutra.msc4499.include_historical":false}"#)
+				.is_err()
+		);
 	}
 
 	#[test]
