@@ -375,11 +375,17 @@ pub mod get_remote_server_keys_batch {
 					return Err(crate::codec::DeError::expected(stringify!(QueryCriteria)));
 				}
 				let input = crate::endpoint::Input::body_only(value);
-				// Read either name. Rejecting conflicting values here would
-				// surface as M_BAD_JSON before the notary route can return the
-				// required M_INVALID_PARAM, so the route owns that check.
-				let stable: Option<bool> = input.body("include_historical")?;
-				let unstable: Option<bool> = input.body(UNSTABLE_INCLUDE_HISTORICAL)?;
+				// Read either name and leave validation to the caller. A notary
+				// route rejects conflicting or non-boolean values with
+				// M_INVALID_PARAM; failing here would surface as M_BAD_JSON
+				// while the body is decoded, before that route can run. Any
+				// other consumer that acts as a notary must apply the same check.
+				let stable: Option<bool> = input
+					.body::<Option<crate::json::Value>>("include_historical")?
+					.and_then(|value| value.as_bool());
+				let unstable: Option<bool> = input
+					.body::<Option<crate::json::Value>>(UNSTABLE_INCLUDE_HISTORICAL)?
+					.and_then(|value| value.as_bool());
 				Ok(Self {
 					minimum_valid_until_ts: input.body(stringify!(minimum_valid_until_ts))?,
 					include_historical: stable.or(unstable),
@@ -467,6 +473,9 @@ mod tests {
 			read(r#"{"tk.nutra.msc4499.include_historical":false}"#).unwrap(),
 			Some(false)
 		);
+		// A non-boolean is left for the notary route to reject with
+		// M_INVALID_PARAM rather than failing here as M_BAD_JSON.
+		assert_eq!(read(r#"{"include_historical":"yes"}"#).unwrap(), None);
 		assert_eq!(
 			read(r#"{"include_historical":true,"tk.nutra.msc4499.include_historical":true}"#)
 				.unwrap(),
