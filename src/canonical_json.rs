@@ -69,24 +69,27 @@ pub fn redact_content_in_place(
 	// relation-preserving variant. Custom room versions are accepted only
 	// when they are one of the versions allowlisted here; Rezzy does not
 	// decide the allowlist for this crate.
-	if matches!(version, crate::RoomVersionId::Custom(_))
-		&& version.as_str() != MSC3389_ROOM_VERSION
-	{
+	if matches!(version, crate::RoomVersionId::Custom(_)) && !is_msc3389(version) {
 		return Err(RedactionError::UnsupportedRoomVersion(version.as_str().into()));
 	}
-	let (redacted, _) = rezzy::split_redaction_content(
-		&Value::Object(content.clone()),
-		event_type.as_ref(),
-		version.as_str(),
-	);
+	let value = Value::Object(content.clone());
+	let (redacted, _) = if is_msc3389(version) {
+		rezzy::unstable::msc3389::split_redaction_content(&value, event_type.as_ref())
+	} else {
+		rezzy::split_redaction_content(&value, event_type.as_ref(), version.as_str())
+	};
 	if let Value::Object(object) = redacted {
 		*content = object;
 	}
 	Ok(())
 }
 
-/// The unstable room version that keeps `m.relates_to` through redaction (MSC3389).
-const MSC3389_ROOM_VERSION: &str = "org.matrix.msc3389.10";
+/// Whether this is the unstable room version that keeps `m.relates_to` through
+/// redaction (MSC3389). Rezzy's stable functions refuse it, so its callers must
+/// select [`rezzy::unstable::msc3389::Msc3389`].
+pub(crate) fn is_msc3389(version: &crate::RoomVersionId) -> bool {
+	version.as_str() == rezzy::unstable::msc3389::VERSION
+}
 
 /// Redacts a full event object, using its `type` field when no type is supplied.
 ///

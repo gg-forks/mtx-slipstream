@@ -13,13 +13,17 @@ use alloc::{
 use core::fmt;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
-use rezzy::signing::{
-	Ed25519ConsensusVerifier, SignatureVerifier, ed25519_zebra::SigningKey,
-	verify_event_signatures,
+use rezzy::{
+	signing::{
+		Ed25519ConsensusVerifier, SignatureVerifier, ed25519_zebra::SigningKey,
+		verify_event_signatures,
+	},
+	unstable::msc3389::Msc3389,
 };
 
 use crate::{
 	CanonicalJsonObject, OwnedServerName, OwnedServerSigningKeyId, RoomVersionId,
+	canonical_json::is_msc3389,
 	json::{self, Value},
 	sswire::Base64,
 };
@@ -269,6 +273,27 @@ pub fn sign_json(
 	Ok(())
 }
 
+/// The canonical JSON an event's signatures cover: the redacted event without
+/// `signatures` and `unsigned`.
+///
+/// # Errors
+///
+/// Returns an error if the room version is unsupported or the event cannot be
+/// canonicalized.
+pub fn canonical_redacted_event(
+	object: &CanonicalJsonObject,
+	version: &RoomVersionId,
+) -> Result<String, Error> {
+	let value = to_value(object);
+	if is_msc3389(version) {
+		let redacted = rezzy::unstable::msc3389::redact_json(&value);
+		return signing_bytes(
+			redacted.as_object().ok_or_else(|| Error::Json("event is not an object".into()))?,
+		);
+	}
+	rezzy::try_canonical_redacted_json(&value, version.as_str()).map_err(Error::Json)
+}
+
 /// Adds the content hash to an event and signs it as `entity_id`.
 ///
 /// # Errors
@@ -284,14 +309,18 @@ pub fn hash_and_sign_event(
 	// Existing signatures (e.g. the inviting server's, when an invitee server
 	// countersigns an invite) must survive; only this entity's is added or replaced.
 	object.remove("hashes");
-	let hash =
-		rezzy::compute_content_hash(&to_value(object), version.as_str()).map_err(Error::Json)?;
+	let value = to_value(object);
+	let hash = if is_msc3389(version) {
+		rezzy::compute_content_hash_with_rules::<Msc3389>(&value, version.as_str())
+	} else {
+		rezzy::compute_content_hash(&value, version.as_str())
+	}
+	.map_err(Error::Json)?;
 	let mut hashes = json::Object::new();
 	hashes.insert("sha256".to_string(), Value::String(hash));
 	object.insert("hashes".to_string(), Value::Object(hashes));
 
-	let message = rezzy::try_canonical_redacted_json(&to_value(object), version.as_str())
-		.map_err(|e| Error::Json(e.clone()))?;
+	let message = canonical_redacted_event(object, version)?;
 	if message.len() > MAX_PDU_BYTES {
 		return Err(Error::PduSize);
 	}
@@ -357,13 +386,49 @@ pub fn verify_event(
 	object: &CanonicalJsonObject,
 	version: &RoomVersionId,
 ) -> Result<Verified, Error> {
-	let verifier = build_verifier(keys)?;
 	let value = to_value(object);
-	verify_event_signatures(&value, version.as_str(), &verifier).map_err(Error::Verification)?;
-	Ok(match rezzy::verify_content_hash(&value, version.as_str()) {
+	let content_hash = if is_msc3389(version) {
+		verify_msc3389_signatures(keys, object, version)?;
+		rezzy::verify_content_hash_with_rules::<Msc3389>(&value, version.as_str())
+	} else {
+		let verifier = build_verifier(keys)?;
+		verify_event_signatures(&value, version.as_str(), &verifier)
+			.map_err(Error::Verification)?;
+		rezzy::verify_content_hash(&value, version.as_str())
+	};
+	Ok(match content_hash {
 		Ok(()) => Verified::All,
 		Err(_) => Verified::Signatures,
 	})
+}
+
+/// Rezzy verifies event signatures under stable rules only. As there, only the
+/// sender's server counts, and every signature it made with a known key must verify.
+fn verify_msc3389_signatures(
+	keys: &PublicKeyMap,
+	object: &CanonicalJsonObject,
+	version: &RoomVersionId,
+) -> Result<(), Error> {
+	let origin = object
+		.get("sender")
+		.and_then(Value::as_str)
+		.and_then(|sender| sender.split_once(':'))
+		.map(|(_, server)| server)
+		.ok_or_else(|| Error::Verification("event has no sender server".into()))?;
+	let signatures: CanonicalJsonObject = object
+		.get("signatures")
+		.and_then(Value::as_object)
+		.into_iter()
+		.flatten()
+		.filter(|(server, _)| server.eq_ignore_ascii_case(origin))
+		.map(|(server, entry)| (server.clone(), entry.clone()))
+		.collect();
+	let mut signed = crate::codec::from_str::<CanonicalJsonObject>(&canonical_redacted_event(
+		object, version,
+	)?)
+	.map_err(|e| Error::Json(e.to_string()))?;
+	signed.insert("signatures".to_string(), Value::Object(signatures));
+	verify_json(keys, signed)
 }
 
 /// The server signing keys an event needs: the sender's server and any other signers.
@@ -413,7 +478,13 @@ pub fn reference_hash(
 	object: &CanonicalJsonObject,
 	version: &RoomVersionId,
 ) -> Result<String, Error> {
-	rezzy::reference_hash(&to_value(object), version.as_str()).map_err(Error::Json)
+	let value = to_value(object);
+	if is_msc3389(version) {
+		rezzy::reference_hash_with_rules::<Msc3389>(&value, version.as_str())
+	} else {
+		rezzy::reference_hash(&value, version.as_str())
+	}
+	.map_err(Error::Json)
 }
 
 #[cfg(test)]
@@ -669,5 +740,36 @@ mod tests {
 		let zeros = Value::parse(&alloc::format!("\"{zeros}\"")).unwrap();
 		replace_signature(&mut wrong_bytes, zeros);
 		assert!(matches!(verify_json(&keys, wrong_bytes), Err(Error::Verification(_))));
+	}
+
+	/// The experimental version signs what its redaction keeps, so a redacted
+	/// event still verifies and a changed relation does not.
+	#[test]
+	fn msc3389_events_sign_hash_and_verify_with_their_relation() {
+		let version = RoomVersionId::Custom("org.matrix.msc3389.10".into());
+		let pair = pair();
+		let keys = keys_for("example.org", &pair);
+		let mut event: CanonicalJsonObject = crate::codec::from_str(
+			r#"{"type":"m.reaction","sender":"@a:example.org","room_id":"!r:example.org",
+			"content":{"body":"x","m.relates_to":{"rel_type":"m.annotation","event_id":"$t","key":"k"}},
+			"depth":1,"origin_server_ts":1,"prev_events":[],"auth_events":[]}"#,
+		)
+		.unwrap();
+		hash_and_sign_event("example.org", &pair, &mut event, &version).unwrap();
+		assert_eq!(verify_event(&keys, &event, &version), Ok(Verified::All));
+		let id = reference_hash(&event, &version).unwrap();
+
+		let redacted = crate::canonical_json::redact(event.clone(), &version, None).unwrap();
+		assert_eq!(verify_event(&keys, &redacted, &version), Ok(Verified::Signatures));
+		assert_eq!(reference_hash(&redacted, &version).unwrap(), id);
+
+		let content = event.get_mut("content").and_then(Value::as_object_mut).unwrap();
+		let relation = content.get_mut("m.relates_to").and_then(Value::as_object_mut).unwrap();
+		relation.insert("event_id".to_string(), Value::String("$other".to_string()));
+		assert!(verify_event(&keys, &event, &version).is_err());
+
+		// A signature from another server alone is not the sender's.
+		event.insert("sender".to_string(), Value::String("@a:other.org".to_string()));
+		assert!(verify_event(&keys, &event, &version).is_err());
 	}
 }
