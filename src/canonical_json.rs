@@ -73,13 +73,13 @@ pub fn redact_content_in_place(
 		return Err(RedactionError::UnsupportedRoomVersion(version.as_str().into()));
 	}
 	let value = Value::Object(content.clone());
-	let (redacted, _) = if is_msc3389(version) {
+	let (mut redacted, _) = if is_msc3389(version) {
 		rezzy::unstable::msc3389::split_redaction_content(&value, event_type.as_ref())
 	} else {
 		rezzy::split_redaction_content(&value, event_type.as_ref(), version.as_str())
 	};
-	if let Value::Object(object) = redacted {
-		*content = object;
+	if let Value::Object(object) = &mut redacted {
+		*content = core::mem::take(object);
 	}
 	Ok(())
 }
@@ -133,11 +133,11 @@ mod tests {
 
 	#[test]
 	fn redacts_member_content_to_membership() {
-		let Value::Object(mut content) =
-			Value::parse(r#"{"membership":"join","displayname":"Bob"}"#).unwrap()
-		else {
+		let mut parsed = Value::parse(r#"{"membership":"join","displayname":"Bob"}"#).unwrap();
+		let Value::Object(content) = &mut parsed else {
 			panic!("not an object");
 		};
+		let mut content = core::mem::take(content);
 		redact_content_in_place(&mut content, &RoomVersionId::V11, "m.room.member").unwrap();
 		assert!(content.contains_key("membership"));
 		assert!(!content.contains_key("displayname"));
@@ -153,13 +153,14 @@ mod tests {
 	}
 
 	fn relation_content() -> Object {
-		let Value::Object(object) = Value::parse(
+		let mut parsed = Value::parse(
 			r#"{"body":"x","m.relates_to":{"rel_type":"m.annotation","event_id":"$e","key":"k"}}"#,
 		)
-		.unwrap() else {
+		.unwrap();
+		let Value::Object(object) = &mut parsed else {
 			panic!("object")
 		};
-		object
+		core::mem::take(object)
 	}
 
 	#[test]

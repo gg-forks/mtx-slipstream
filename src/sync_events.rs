@@ -1397,10 +1397,9 @@ pub mod v5 {
 			fn to_json(&self) -> crate::json::Value {
 				let mut object = crate::json::Object::new();
 				crate::sync_events::put(&mut object, "ranges", &self.ranges);
-				if let crate::json::Value::Object(inner) =
-					crate::codec::Serialize::to_json(&self.room_details)
-				{
-					object.extend(inner);
+				let mut room_details = crate::codec::Serialize::to_json(&self.room_details);
+				if let crate::json::Value::Object(inner) = &mut room_details {
+					object.extend(core::mem::take(inner));
 				}
 				if !crate::sync_events::SyncEmpty::sync_empty(&self.include_heroes) {
 					object.insert(
@@ -2038,10 +2037,10 @@ pub mod v5 {
 						crate::codec::Serialize::to_json(&self.invite_state),
 					);
 				}
-				if let crate::json::Value::Object(inner) =
-					crate::codec::Serialize::to_json(&self.unread_notifications)
-				{
-					object.extend(inner);
+				let mut unread_notifications =
+					crate::codec::Serialize::to_json(&self.unread_notifications);
+				if let crate::json::Value::Object(inner) = &mut unread_notifications {
+					object.extend(core::mem::take(inner));
 				}
 				if !crate::sync_events::SyncEmpty::sync_empty(&self.timeline) {
 					object.insert(
@@ -2562,10 +2561,9 @@ pub mod v4 {
 			}
 			crate::sync_events::put(&mut object, "ranges", &self.ranges);
 			crate::sync_events::put_skip(&mut object, "sort", &self.sort);
-			if let crate::json::Value::Object(inner) =
-				crate::codec::Serialize::to_json(&self.room_details)
-			{
-				object.extend(inner);
+			let mut room_details = crate::codec::Serialize::to_json(&self.room_details);
+			if let crate::json::Value::Object(inner) = &mut room_details {
+				object.extend(core::mem::take(inner));
 			}
 			if !crate::sync_events::SyncEmpty::sync_empty(&self.include_old_rooms) {
 				object.insert(

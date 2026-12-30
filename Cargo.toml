@@ -58,7 +58,7 @@ mimalloc = { version = "0.1", optional = true, default-features = false }
 # Publishing this crate requires a versioned, published `rezzy`; the git
 # revision used here carries the strict canonical writer that crates.io
 # 0.6.0-rc.1 does not.
-rezzy = { git = "https://gitlab.com/wombat-foundation/rezzy.git", branch = "dev", features = ["signing-consensus"] }
+rezzy = { git = "https://gitlab.com/wombat-foundation/rezzy.git", branch = "alpha", features = ["signing-consensus"] }
 
 [lints.rust]
 unsafe_code = "warn"

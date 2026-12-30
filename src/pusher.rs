@@ -89,9 +89,11 @@ impl PusherKind {
 		Ok(match kind {
 			"http" => {
 				let mut rest = data.clone();
-				let Some(Value::String(url)) = rest.remove("url") else {
+				let mut raw_url = rest.remove("url");
+				let Some(Value::String(url)) = raw_url.as_mut() else {
 					return Err(DeError::expected("pusher data.url"));
 				};
+				let url = url.clone();
 				let format =
 					rest.remove("format").map(|v| PushFormat::from_json(&v)).transpose()?;
 				Self::Http(HttpPusherData {

@@ -172,10 +172,8 @@ pub struct BackupInfoResponse {
 
 impl crate::endpoint::EndpointResponse for BackupInfoResponse {
 	fn to_body(&self) -> crate::json::Value {
-		let mut object = match crate::codec::Serialize::to_json(&self.algorithm) {
-			crate::json::Value::Object(object) => object,
-			_ => crate::json::Object::new(),
-		};
+		let mut algorithm = crate::codec::Serialize::to_json(&self.algorithm);
+		let mut object = algorithm.as_object_mut().map(core::mem::take).unwrap_or_default();
 		object.extend(crate::endpoint::object_from(::alloc::vec![
 			("count", crate::codec::Serialize::to_json(&self.count)),
 			("etag", crate::codec::Serialize::to_json(&self.etag)),

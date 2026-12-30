@@ -542,10 +542,11 @@ pub trait EndpointResponse: Sized {
 /// Renders a value as a path or query parameter.
 #[must_use]
 pub fn to_param<T: Serialize>(value: &T) -> Option<String> {
-	match value.to_json() {
+	let value = value.to_json();
+	match &value {
 		Value::Null => None,
-		Value::String(s) => Some(s),
-		other => crate::json::write_string_value(&other).ok(),
+		Value::String(s) => Some(s.clone()),
+		other => crate::json::write_string_value(other).ok(),
 	}
 }
 
@@ -801,15 +802,17 @@ pub fn query_pairs(mut params: Vec<(&str, Value)>) -> Vec<(String, String)> {
 pub fn query_pairs_mut(params: &mut [(&str, Value)]) -> Pairs {
 	let mut pairs = Vec::new();
 	for (name, value) in params {
-		let items = match core::mem::replace(value, Value::Null) {
-			Value::Array(items) => items,
-			other => alloc::vec![other],
+		let mut old = core::mem::replace(value, Value::Null);
+		let array = match &mut old {
+			Value::Array(items) => Some(core::mem::take(items)),
+			_ => None,
 		};
+		let items = array.unwrap_or_else(|| alloc::vec![old]);
 		for item in items {
-			let rendered = match item {
+			let rendered = match &item {
 				Value::Null => continue,
-				Value::String(text) => text,
-				other => crate::json::write_string_value(&other).unwrap_or_default(),
+				Value::String(text) => text.clone(),
+				other => crate::json::write_string_value(other).unwrap_or_default(),
 			};
 			pairs.push(((*name).to_string(), rendered));
 		}

@@ -580,11 +580,12 @@ pub mod invite_user {
 						user_id,
 					} => alloc::vec![("user_id", user_id.to_json())],
 					InvitationRecipient::ThirdPartyId(third_party) => {
-						let Value::Object(object) = third_party.to_json() else {
+						let mut third_party = third_party.to_json();
+						let Value::Object(object) = &mut third_party else {
 							return None;
 						};
 						return Some(Value::Object({
-							let mut object = object;
+							let mut object = core::mem::take(object);
 							if let Some(reason) = &self.reason {
 								object.insert("reason".into(), reason.to_json());
 							}

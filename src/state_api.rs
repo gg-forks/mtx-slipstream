@@ -356,6 +356,6 @@ mod tests {
 		let response = get_state_events::v3::Response {
 			room_state: alloc::vec![Raw::from_json_text(r#"{"type":"m.room.name"}"#).unwrap()],
 		};
-		assert!(matches!(response.to_body(), Value::Array(items) if items.len() == 1));
+		assert!(matches!(&response.to_body(), Value::Array(items) if items.len() == 1));
 	}
 }

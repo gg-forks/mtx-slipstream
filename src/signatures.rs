@@ -241,12 +241,12 @@ fn insert_signature(
 	keypair: &Ed25519KeyPair,
 	signature: &Signature,
 ) {
-	let mut signatures = match object.remove("signatures") {
-		Some(Value::Object(map)) => map,
+	let mut signatures = match object.remove("signatures").as_mut() {
+		Some(Value::Object(map)) => core::mem::take(map),
 		_ => json::Object::new(),
 	};
-	let mut entry = match signatures.remove(entity) {
-		Some(Value::Object(map)) => map,
+	let mut entry = match signatures.remove(entity).as_mut() {
+		Some(Value::Object(map)) => core::mem::take(map),
 		_ => json::Object::new(),
 	};
 	entry.insert(
@@ -540,12 +540,14 @@ mod tests {
 	#[test]
 	fn room_versions_one_and_two_have_no_reference_hash() {
 		// Their event IDs are opaque server-assigned strings carried in `event_id`.
-		let Value::Object(event) = Value::parse(
+		let mut parsed = Value::parse(
 			r#"{"type":"m.room.message","sender":"@a:example.org","room_id":"!r:example.org","origin_server_ts":1,"depth":1,"content":{"body":"hi"},"prev_events":[],"auth_events":[]}"#,
 		)
-		.unwrap() else {
+		.unwrap();
+		let Value::Object(event) = &mut parsed else {
 			panic!("object")
 		};
+		let event = core::mem::take(event);
 		assert!(reference_hash(&event, &RoomVersionId::V1).is_err());
 		assert!(reference_hash(&event, &RoomVersionId::V2).is_err());
 		assert!(reference_hash(&event, &RoomVersionId::V3).is_ok());
@@ -554,12 +556,14 @@ mod tests {
 	#[test]
 	fn countersigning_keeps_the_existing_signatures() {
 		let (first, second) = (pair(), pair());
-		let Value::Object(mut event) = Value::parse(
+		let mut parsed = Value::parse(
 			r#"{"type":"m.room.member","sender":"@a:example.org","state_key":"@b:other.org","room_id":"!r:example.org","origin_server_ts":1,"depth":1,"content":{"membership":"invite"},"prev_events":[],"auth_events":[]}"#,
 		)
-		.unwrap() else {
+		.unwrap();
+		let Value::Object(event) = &mut parsed else {
 			panic!("object")
 		};
+		let mut event = core::mem::take(event);
 		let version = RoomVersionId::V11;
 		hash_and_sign_event("example.org", &first, &mut event, &version).unwrap();
 		hash_and_sign_event("other.org", &second, &mut event, &version).unwrap();
@@ -578,12 +582,14 @@ mod tests {
 	#[test]
 	fn event_signed_by_another_server_is_rejected() {
 		let pair = pair();
-		let Value::Object(mut event) = Value::parse(
+		let mut parsed = Value::parse(
 			r#"{"type":"m.room.message","sender":"@a:example.org","room_id":"!r:example.org","origin_server_ts":1,"depth":1,"content":{"body":"hi"},"prev_events":[],"auth_events":[]}"#,
 		)
-		.unwrap() else {
+		.unwrap();
+		let Value::Object(event) = &mut parsed else {
 			panic!("object")
 		};
+		let mut event = core::mem::take(event);
 		let version = RoomVersionId::V11;
 		hash_and_sign_event("other.org", &pair, &mut event, &version).unwrap();
 		let keys = keys_for("other.org", &pair);
@@ -594,9 +600,11 @@ mod tests {
 	#[test]
 	fn sign_and_verify_json_round_trip() {
 		let pair = pair();
-		let Value::Object(mut object) = Value::parse(r#"{"a":1,"b":"two"}"#).unwrap() else {
+		let mut parsed = Value::parse(r#"{"a":1,"b":"two"}"#).unwrap();
+		let Value::Object(object) = &mut parsed else {
 			panic!("object")
 		};
+		let mut object = core::mem::take(object);
 		sign_json("example.org", &pair, &mut object).unwrap();
 		let keys = keys_for("example.org", &pair);
 		verify_json(&keys, object.clone()).unwrap();
@@ -608,12 +616,14 @@ mod tests {
 	#[test]
 	fn hash_sign_and_verify_event_round_trip() {
 		let pair = pair();
-		let Value::Object(mut event) = Value::parse(
+		let mut parsed = Value::parse(
 			r#"{"type":"m.room.message","sender":"@a:example.org","room_id":"!r:example.org","origin_server_ts":1,"depth":1,"content":{"body":"hi"},"prev_events":[],"auth_events":[]}"#,
 		)
-		.unwrap() else {
+		.unwrap();
+		let Value::Object(event) = &mut parsed else {
 			panic!("object")
 		};
+		let mut event = core::mem::take(event);
 		let version = RoomVersionId::V11;
 		hash_and_sign_event("example.org", &pair, &mut event, &version).unwrap();
 		let keys = keys_for("example.org", &pair);
@@ -694,9 +704,11 @@ mod tests {
 		);
 		keys.insert(OwnedServerName::parse("example.org").unwrap(), other);
 
-		let Value::Object(mut object) = Value::parse(r#"{"a":1}"#).unwrap() else {
+		let mut parsed = Value::parse(r#"{"a":1}"#).unwrap();
+		let Value::Object(object) = &mut parsed else {
 			panic!("object")
 		};
+		let mut object = core::mem::take(object);
 		sign_json("Example.org", &first, &mut object).unwrap();
 		assert!(
 			matches!(verify_json(&keys, object), Err(Error::Key(_))),
@@ -721,9 +733,11 @@ mod tests {
 	#[test]
 	fn json_signature_error_variants_are_preserved() {
 		let pair = pair();
-		let Value::Object(mut object) = Value::parse(r#"{"a":1}"#).unwrap() else {
+		let mut parsed = Value::parse(r#"{"a":1}"#).unwrap();
+		let Value::Object(object) = &mut parsed else {
 			panic!("object")
 		};
+		let mut object = core::mem::take(object);
 		sign_json("example.org", &pair, &mut object).unwrap();
 		let keys = keys_for("example.org", &pair);
 

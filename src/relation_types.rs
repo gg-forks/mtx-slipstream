@@ -214,9 +214,10 @@ impl Serialize for Relation {
 		let mut object = body.as_object().cloned().unwrap_or_default();
 		object.insert("rel_type".into(), Value::String(rel_type.into()));
 		if matches!(self, Self::Thread(_))
-			&& let Some(Value::Object(reply)) = object.remove("in_reply_to")
+			&& let Some(mut reply) = object.remove("in_reply_to")
+			&& let Value::Object(inner) = &mut reply
 		{
-			object.insert("m.in_reply_to".into(), Value::Object(reply));
+			object.insert("m.in_reply_to".into(), Value::Object(core::mem::take(inner)));
 		}
 		Value::Object(object)
 	}

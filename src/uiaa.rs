@@ -177,8 +177,9 @@ impl Serialize for UiaaInfo {
 			("params", params),
 			("session", self.session.to_json()),
 		]);
-		if let Some(Value::Object(fields)) = self.auth_error.as_ref().map(Serialize::to_json) {
-			object.extend(fields);
+		let mut auth_error = self.auth_error.as_ref().map(Serialize::to_json);
+		if let Some(Value::Object(fields)) = auth_error.as_mut() {
+			object.extend(core::mem::take(fields));
 		}
 		Value::Object(object)
 	}

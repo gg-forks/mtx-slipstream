@@ -52,11 +52,10 @@ pub fn parse_json_str(s: &str) -> Result<sjson::OwnedValue, sjson::Error> {
 /// Returns `sjson::Error::DuplicateKey` for a repeated key, and an error if
 /// the input is not valid UTF-8 or not valid JSON.
 pub fn parse_pdu_json(buf: &[u8]) -> Result<sjson::OwnedValue, sjson::Error> {
-	// `parse_bytes_strict` is the eventual direct entry point, but this tree
-	// pins a rezzy revision that predates it; UTF-8 + `parse_strict` gives the
-	// same duplicate-key rejection until the dependency is bumped.
-	let text = core::str::from_utf8(buf).map_err(|_| sjson::Error::InvalidString)?;
-	sjson::OwnedValue::parse_strict(text)
+	core::str::from_utf8(buf).map_err(|_| sjson::Error::InvalidString)?;
+	// The parser is iterative, so the depth limit is only a guard against
+	// endless recursion; input length and the caller's PDU size limit bound it.
+	sjson::OwnedValue::parse_bytes_strict_with_max_depth(buf, usize::MAX)
 }
 
 /// Appends `pdu` to `out` as canonical JSON.
@@ -83,33 +82,53 @@ pub fn write_canonical_into(pdu: &sjson::OwnedValue, out: &mut BytesMut) -> io::
 fn write_value_into(out: &mut BytesMut, value: &sjson::OwnedValue) {
 	use sjson::OwnedValue as Value;
 
-	match value {
-		Value::Null => out.extend_from_slice(b"null"),
-		Value::Bool(true) => out.extend_from_slice(b"true"),
-		Value::Bool(false) => out.extend_from_slice(b"false"),
-		Value::Number(number) => out.extend_from_slice(number.as_str().as_bytes()),
-		Value::String(value) => write_string_into(out, value),
-		Value::Array(items) => {
-			out.put_u8(b'[');
-			for (index, item) in items.iter().enumerate() {
-				if index > 0 {
-					out.put_u8(b',');
-				}
-				write_value_into(out, item);
+	enum Task<'a> {
+		Value(&'a Value),
+		Key(&'a str),
+		Bytes(&'static [u8]),
+	}
+	let mut stack = alloc::vec![Task::Value(value)];
+	while let Some(task) = stack.pop() {
+		match task {
+			Task::Bytes(bytes) => out.extend_from_slice(bytes),
+			Task::Key(key) => write_string_into(out, key),
+			Task::Value(Value::Null) => out.extend_from_slice(b"null"),
+			Task::Value(Value::Bool(true)) => out.extend_from_slice(b"true"),
+			Task::Value(Value::Bool(false)) => out.extend_from_slice(b"false"),
+			Task::Value(Value::Number(number)) => {
+				out.extend_from_slice(number.as_str().as_bytes());
 			}
-			out.put_u8(b']');
-		}
-		Value::Object(object) => {
-			out.put_u8(b'{');
-			for (index, (key, item)) in object.iter().enumerate() {
-				if index > 0 {
-					out.put_u8(b',');
+			Task::Value(Value::String(value)) => write_string_into(out, value),
+			Task::Value(Value::Array(items)) => {
+				out.put_u8(b'[');
+				if items.is_empty() {
+					out.put_u8(b']');
+				} else {
+					stack.push(Task::Bytes(b"]"));
+					for (index, item) in items.iter().enumerate().rev() {
+						stack.push(Task::Value(item));
+						if index != 0 {
+							stack.push(Task::Bytes(b","));
+						}
+					}
 				}
-				write_string_into(out, key);
-				out.put_u8(b':');
-				write_value_into(out, item);
 			}
-			out.put_u8(b'}');
+			Task::Value(Value::Object(object)) => {
+				out.put_u8(b'{');
+				if object.is_empty() {
+					out.put_u8(b'}');
+				} else {
+					stack.push(Task::Bytes(b"}"));
+					for (index, (key, item)) in object.iter().enumerate().rev() {
+						stack.push(Task::Value(item));
+						stack.push(Task::Bytes(b":"));
+						stack.push(Task::Key(key));
+						if index != 0 {
+							stack.push(Task::Bytes(b","));
+						}
+					}
+				}
+			}
 		}
 	}
 }
@@ -162,17 +181,24 @@ fn validate_signed_numbers(pdu: &sjson::OwnedValue) -> io::Result<()> {
 }
 
 fn validate_numbers(value: &sjson::OwnedValue) -> io::Result<()> {
-	match value {
-		sjson::OwnedValue::Number(number) if number.is_canonical_integer() => Ok(()),
-		sjson::OwnedValue::Number(_) => {
-			Err(io::Error::new(io::ErrorKind::InvalidData, "non-canonical number in signed PDU"))
-		}
-		sjson::OwnedValue::Array(items) => items.iter().try_for_each(validate_numbers),
-		sjson::OwnedValue::Object(object) => object.values().try_for_each(validate_numbers),
-		sjson::OwnedValue::Null | sjson::OwnedValue::Bool(_) | sjson::OwnedValue::String(_) => {
-			Ok(())
+	let mut stack = alloc::vec![value];
+	while let Some(value) = stack.pop() {
+		match value {
+			sjson::OwnedValue::Number(number) if number.is_canonical_integer() => {}
+			sjson::OwnedValue::Number(_) => {
+				return Err(io::Error::new(
+					io::ErrorKind::InvalidData,
+					"non-canonical number in signed PDU",
+				));
+			}
+			sjson::OwnedValue::Array(items) => stack.extend(items),
+			sjson::OwnedValue::Object(object) => stack.extend(object.values()),
+			sjson::OwnedValue::Null
+			| sjson::OwnedValue::Bool(_)
+			| sjson::OwnedValue::String(_) => {}
 		}
 	}
+	Ok(())
 }
 
 /// Serialize an `OwnedValue` directly to a `BytesMut` buffer.
@@ -384,6 +410,25 @@ mod tests {
 		));
 		// The permissive parser keeps the last value.
 		assert_eq!(parse_json_bytes(br#"{"a":1,"a":2}"#).unwrap()["a"].as_i64(), Some(2));
+	}
+
+	#[test]
+	fn test_deep_pdu_parsing_and_canonicalization_are_iterative() {
+		const DEPTH: usize = 20_000;
+		let handle = std::thread::Builder::new()
+			.stack_size(131_072)
+			.spawn(|| {
+				let mut input = String::from(r#"{"content":"#);
+				input.push_str(&"[".repeat(DEPTH));
+				input.push_str("null");
+				input.push_str(&"]".repeat(DEPTH));
+				input.push('}');
+				let parsed = parse_pdu_json(input.as_bytes()).unwrap();
+				let bytes = canonical_to_bytes(&parsed).unwrap();
+				assert_eq!(bytes.as_ref(), input.as_bytes());
+			})
+			.unwrap();
+		handle.join().unwrap();
 	}
 
 	#[test]
